@@ -2,7 +2,7 @@
 
 > Multi-agent RAG system that analyses any research paper and generates a structured report: summary, state of the art, methodology, results, and a replication guide with starter code.
 
-![Demo](demo.gif)
+
 
 ---
 
@@ -17,7 +17,7 @@ The system is **field-agnostic** — it works equally well on machine learning p
 ## Demo
 
 <!-- Replace with your actual demo GIF -->
-![Paper Insight Demo](docs/demo.gif)
+![Demo](demo.gif)
 
 ---
 
