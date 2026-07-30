@@ -13,7 +13,7 @@ import time
 from dotenv import load_dotenv
 import anthropic
 from tracing.logger import make_trace
-from agents.helpers import format_chunks, extract_section, extract_bullets
+from agents.helpers import build_user_content, extract_section, extract_bullets
 from tools.store_singleton import get_store
 
 load_dotenv()
@@ -76,13 +76,13 @@ async def methodology_agent(state: dict) -> dict:
             n_each = 3,
         )
         chunks  = [c for c in chunks if "reference" not in c["section"].lower()][:10]
-        context = format_chunks(chunks)
+        content = build_user_content("Extract the methodology:", chunks)
 
         response = await client.messages.create(
             model      = "claude-sonnet-4-6",
             max_tokens = 1200,
             system     = SYSTEM_PROMPT,
-            messages   = [{"role": "user", "content": f"Extract the methodology:\n\n{context}"}],
+            messages   = [{"role": "user", "content": content}],
         )
         text   = response.content[0].text
         tokens = response.usage.input_tokens + response.usage.output_tokens

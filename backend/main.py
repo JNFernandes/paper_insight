@@ -62,6 +62,8 @@ async def analyse(
         "source_url":            url,
         "chunks_indexed":        False,
         "chunk_count":           0,
+        "image_count":           0,
+        "table_count":           0,
         "paper_type":            None,
         "paper_type_confidence": None,
         "paper_type_reasoning":  None,

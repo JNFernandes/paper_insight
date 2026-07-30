@@ -99,12 +99,16 @@ async def stream_analysis(
             # use cached index but still extract text for classifier
             count = store.chunk_count(paper_id)
             if pdf_path:
-                paper      = extract_pdf(pdf_path)
-                paper_text = paper.full_text
-                title      = paper.title
+                paper       = extract_pdf(pdf_path)
+                paper_text  = paper.full_text
+                title       = paper.title
+                image_count = paper.metadata.get("image_count", 0)
+                table_count = paper.metadata.get("table_count", 0)
             else:
-                paper_text = ""
-                title      = "Paper"
+                paper_text  = ""
+                title       = "Paper"
+                image_count = 0
+                table_count = 0
             yield sse("ingest", chunks=count, cached=True,
                       message=f"Using cached index ({count} chunks)")
         else:
@@ -114,12 +118,15 @@ async def stream_analysis(
                 yield sse("ingest_start", message="Downloading paper from arxiv...")
                 paper = extract_from_url(source_url, save_dir=str(DATA_DIR))
 
-            paper_text = paper.full_text
-            title      = paper.title
-            chunks     = chunk_paper(paper)
-            count      = store.index_paper(chunks)
+            paper_text  = paper.full_text
+            title       = paper.title
+            image_count = paper.metadata.get("image_count", 0)
+            table_count = paper.metadata.get("table_count", 0)
+            chunks      = await chunk_paper(paper)
+            count       = store.index_paper(chunks)
             yield sse("ingest", chunks=count, cached=False,
-                      message=f"Indexed {count} chunks ({paper.metadata['page_count']} pages)")
+                      message=f"Indexed {count} chunks ({paper.metadata['page_count']} pages)",
+                      images=image_count, tables=table_count)
 
         # ── Step 2: Classify ──────────────────────────────────────────────────
         yield sse("classify_start", message="Detecting paper type...")
@@ -132,6 +139,8 @@ async def stream_analysis(
             "source_url":            source_url,
             "chunks_indexed":        True,
             "chunk_count":           count,
+            "image_count":           image_count,
+            "table_count":           table_count,
             "paper_type":            None,
             "paper_type_confidence": None,
             "paper_type_reasoning":  None,

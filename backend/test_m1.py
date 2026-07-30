@@ -1,11 +1,14 @@
+import asyncio
 from tools.ingestion import extract_pdf, chunk_paper
 from tools.vector_store import VectorStore
 from pathlib import Path
 
 # extract and chunk
 paper = extract_pdf(list(Path('data').glob('*.pdf'))[0])
-chunks = chunk_paper(paper)
+chunks = asyncio.run(chunk_paper(paper))
 print(f'Chunked: {len(chunks)} chunks')
+print(f'Modalities: {[c.modality for c in chunks].count("text")} text, '
+      f'{sum(1 for c in chunks if c.modality != "text")} with tables/figures')
 
 # index
 store = VectorStore()

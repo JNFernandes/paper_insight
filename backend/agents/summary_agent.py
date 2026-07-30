@@ -10,7 +10,7 @@ import time
 from dotenv import load_dotenv
 import anthropic
 from tracing.logger import make_trace
-from agents.helpers import format_chunks, extract_section, extract_bullets
+from agents.helpers import build_user_content, extract_section, extract_bullets
 from tools.store_singleton import get_store
 
 load_dotenv()
@@ -65,16 +65,15 @@ async def summary_agent(state: dict) -> dict:
 
         # exclude references section
         chunks = [c for c in chunks if "reference" not in c["section"].lower()][:8]
-        context = format_chunks(chunks)
 
         paper_type = state.get("paper_type", "research")
-        prompt = f"Paper type: {paper_type}\n\nExcerpts:\n\n{context}"
+        content = build_user_content(f"Paper type: {paper_type}\n\nExcerpts:", chunks)
 
         response = await client.messages.create(
             model      = "claude-sonnet-4-6",
             max_tokens = 1024,
             system     = SYSTEM_PROMPT,
-            messages   = [{"role": "user", "content": prompt}],
+            messages   = [{"role": "user", "content": content}],
         )
         text   = response.content[0].text
         tokens = response.usage.input_tokens + response.usage.output_tokens

@@ -13,7 +13,7 @@ import time
 from dotenv import load_dotenv
 import anthropic
 from tracing.logger import make_trace
-from agents.helpers import format_chunks
+from agents.helpers import build_user_content
 from agents.fix_code import fix_code_blocks
 from tools.store_singleton import get_store
 
@@ -202,35 +202,34 @@ async def replication_agent(state: dict) -> dict:
             ],
             n_each = 4,
         )
-        chunks        = [c for c in chunks if "reference" not in c["section"].lower()][:10]
-        paper_context = format_chunks(chunks)
+        chunks = [c for c in chunks if "reference" not in c["section"].lower()][:10]
 
         # step 3 — generate guide with code
         if github_url and repo_content:
             system = SYSTEM_PROMPT_CODE
-            prompt = (
+            prefix = (
                 f"Paper title: {state.get('paper_title', 'Unknown')}\n"
                 f"GitHub: {github_url}\n\n"
                 f"README:\n{repo_content}\n\n"
-                f"Paper methodology excerpts:\n{paper_context}"
+                f"Paper methodology excerpts:"
             )
             source = "official_repo"
         else:
             system = SYSTEM_PROMPT_PAPER
-            prompt = (
-                f"Paper title: {state.get('paper_title', 'Unknown')}\n\n"
-                f"Paper methodology excerpts:\n{paper_context}"
-            )
-            source = "paper_description"
+            prefix = f"Paper title: {state.get('paper_title', 'Unknown')}\n\n"
             if github_url and not repo_content:
-                prompt += f"\n\nNote: GitHub URL {github_url} found but README unavailable."
+                prefix += f"Note: GitHub URL {github_url} found but README unavailable.\n\n"
+            prefix += "Paper methodology excerpts:"
+            source = "paper_description"
+
+        content = build_user_content(prefix, chunks)
 
         response = await client.messages.create(
             model      = "claude-sonnet-4-6",
             max_tokens = 3500,
             system     = system,
             messages   = [
-                {"role": "user", "content": prompt},
+                {"role": "user", "content": content},
             ],
         )
         guide  = fix_code_blocks(response.content[0].text)

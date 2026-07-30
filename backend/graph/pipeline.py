@@ -43,11 +43,15 @@ async def ingest_node(state: PaperState) -> PaperState:
         if state.get("pdf_path") and not state.get("paper_text"):
             from tools.ingestion import extract_pdf
             paper = extract_pdf(state["pdf_path"])
-            paper_text = paper.full_text
-            paper_title = paper.title
+            paper_text   = paper.full_text
+            paper_title  = paper.title
+            image_count  = paper.metadata.get("image_count", 0)
+            table_count  = paper.metadata.get("table_count", 0)
         else:
             paper_text  = state.get("paper_text", "")
             paper_title = state.get("paper_title", "")
+            image_count = state.get("image_count", 0)
+            table_count = state.get("table_count", 0)
 
         trace = make_trace("ingest", "ok", start,
                         metadata={"source": "cache", "chunks": count})
@@ -57,6 +61,8 @@ async def ingest_node(state: PaperState) -> PaperState:
             "paper_title":    paper_title,
             "chunks_indexed": True,
             "chunk_count":    count,
+            "image_count":    image_count,
+            "table_count":    table_count,
             "traces":         state["traces"] + [trace],
         }
 
@@ -71,7 +77,7 @@ async def ingest_node(state: PaperState) -> PaperState:
             raise ValueError("No pdf_path or source_url provided")
 
         paper_text = paper.full_text
-        chunks     = chunk_paper(paper)
+        chunks     = await chunk_paper(paper)
         count      = store.index_paper(chunks)
 
         trace = make_trace(
@@ -86,6 +92,8 @@ async def ingest_node(state: PaperState) -> PaperState:
             "paper_text":     paper_text,
             "chunks_indexed": True,
             "chunk_count":    count,
+            "image_count":    paper.metadata.get("image_count", 0),
+            "table_count":    paper.metadata.get("table_count", 0),
             "traces":         state["traces"] + [trace],
         }
 
@@ -96,6 +104,8 @@ async def ingest_node(state: PaperState) -> PaperState:
             **state,
             "chunks_indexed": False,
             "chunk_count":    0,
+            "image_count":    0,
+            "table_count":    0,
             "traces":         state["traces"] + [trace],
         }
 
@@ -171,6 +181,8 @@ async def synthesis_node(state: PaperState) -> PaperState:
     header += "\n"
     if state.get("source_url"):
         header += f"**Source:** {state['source_url']}\n"
+    if state.get("image_count") or state.get("table_count"):
+        header += f"**Extracted:** {state.get('image_count', 0)} figures, {state.get('table_count', 0)} tables\n"
     sections.append(header)
 
     if state.get("tldr"):

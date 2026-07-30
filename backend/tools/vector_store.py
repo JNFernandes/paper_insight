@@ -5,6 +5,14 @@ Uses ChromaDB as the local vector database and Voyage AI for embeddings.
 Voyage's voyage-3 model is optimised for scientific and technical text —
 significantly better retrieval quality than general-purpose embeddings.
 
+Chunks are embedded on their `embed_text` — for plain-text chunks that's
+the chunk's own text, but for chunks carrying a table or figure it's an
+AI-generated retrieval description (see tools/chunk_summarizer.py). The
+raw table HTML and image bytes are stored separately (images on disk under
+IMAGE_DIR, tables inline as metadata) and only reconstructed by the
+specialist agents at generation time — retrieval matches on a description,
+generation grounds on the real content.
+
 Each paper gets its own Chroma collection keyed by paper_id.
 This means you can have multiple papers loaded simultaneously
 and query each one independently.
@@ -16,7 +24,10 @@ Usage:
     store.delete_paper(paper_id)                       # cleanup
 """
 
+import base64
+import json
 import os
+import shutil
 from pathlib import Path
 from dotenv import load_dotenv
 from tools.ingestion import Chunk
@@ -26,9 +37,17 @@ load_dotenv()
 # ── Constants ──────────────────────────────────────────────────────────────────
 
 CHROMA_DIR    = Path("data/chroma")
+IMAGE_DIR     = Path("data/chroma_images")  # sibling to CHROMA_DIR — extracted figures live here
 VOYAGE_MODEL  = "voyage-3"           # best for scientific text
 DEFAULT_N     = 5                    # chunks to retrieve per query
 BATCH_SIZE    = 96                   # Voyage API max batch size
+
+# bumped whenever the Chroma collection metadata schema changes shape
+# (e.g. adding multimodal fields) — a collection stamped with an older
+# version is treated as "not indexed" by paper_exists(), so a stale
+# --use-cache hit self-heals into a fresh re-index instead of crashing
+# on missing metadata keys.
+CURRENT_SCHEMA_VERSION = 2
 
 
 # ── VectorStore ────────────────────────────────────────────────────────────────
@@ -68,7 +87,8 @@ class VectorStore:
 
         Args:
             chunks:    list of Chunk objects from ingestion pipeline
-            overwrite: if True, delete existing collection before indexing
+            overwrite: if True, delete any existing collection (regardless
+                       of schema version) before indexing
 
         Returns:
             number of chunks indexed
@@ -79,15 +99,32 @@ class VectorStore:
         paper_id    = chunks[0].paper_id
         collection  = self._get_or_create_collection(paper_id, overwrite)
 
-        # embed in batches (Voyage has a batch size limit)
-        texts      = [c.text     for c in chunks]
-        ids        = [c.id       for c in chunks]
-        metadatas  = [c.metadata for c in chunks]
+        # embed each chunk's embed_text — its own text for plain chunks,
+        # an AI-generated table/figure description for media chunks
+        texts      = [c.embed_text for c in chunks]
+        ids        = [c.id         for c in chunks]
 
         print(f"  Embedding {len(chunks)} chunks via Voyage...")
         embeddings = self.embedder.embed(texts)
 
-        # store in Chroma
+        metadatas = []
+        for c in chunks:
+            image_paths, image_media_types = self._write_images(paper_id, c.chunk_idx, c.images)
+            metadatas.append({
+                "title":             c.metadata.get("title", ""),
+                "section":           c.section,
+                "page":              c.page,
+                "modality":          c.modality,
+                "has_table":         bool(c.tables_html),
+                "has_image":         bool(c.images),
+                "raw_text":          c.text,
+                "tables_html":       json.dumps(c.tables_html),
+                "image_paths":       json.dumps(image_paths),
+                "image_media_types": json.dumps(image_media_types),
+            })
+
+        # store in Chroma — documents holds embed_text (the retrieval target),
+        # raw_text (the original content) lives in metadata
         collection.add(
             ids        = ids,
             embeddings = embeddings,
@@ -117,7 +154,9 @@ class VectorStore:
             section:  if provided, filter to only chunks from this section
 
         Returns:
-            list of dicts with 'text', 'page', 'section', 'distance'
+            list of dicts with 'text' (raw content), 'embed_text' (what was
+            matched), 'page', 'section', 'modality', 'tables_html',
+            'image_paths', 'image_media_types', 'distance'
         """
         try:
             collection = self.client.get_collection(paper_id)
@@ -147,11 +186,16 @@ class VectorStore:
             results["distances"][0],
         )):
             chunks.append({
-                "text":     doc,
-                "page":     meta.get("page", 0),
-                "section":  meta.get("section", "unknown"),
-                "distance": round(dist, 4),
-                "rank":     i + 1,
+                "text":              meta.get("raw_text", doc),
+                "embed_text":        doc,
+                "page":              meta.get("page", 0),
+                "section":           meta.get("section", "unknown"),
+                "modality":          meta.get("modality", "text"),
+                "tables_html":       json.loads(meta.get("tables_html", "[]") or "[]"),
+                "image_paths":       json.loads(meta.get("image_paths", "[]") or "[]"),
+                "image_media_types": json.loads(meta.get("image_media_types", "[]") or "[]"),
+                "distance":          round(dist, 4),
+                "rank":              i + 1,
             })
 
         return chunks
@@ -187,20 +231,21 @@ class VectorStore:
     # ── Management ────────────────────────────────────────────────────────────
 
     def paper_exists(self, paper_id: str) -> bool:
-        """Check if a paper is already indexed."""
+        """Check if a paper is indexed under the current metadata schema."""
         try:
-            self.client.get_collection(paper_id)
-            return True
+            collection = self.client.get_collection(paper_id)
         except Exception:
             return False
+        return collection.metadata.get("schema_version") == CURRENT_SCHEMA_VERSION
 
     def delete_paper(self, paper_id: str) -> None:
-        """Remove all chunks for a paper."""
+        """Remove all chunks and extracted images for a paper."""
         try:
             self.client.delete_collection(paper_id)
             print(f"  Deleted collection: {paper_id}")
         except Exception:
             pass
+        shutil.rmtree(IMAGE_DIR / paper_id, ignore_errors=True)
 
     def list_papers(self) -> list[str]:
         """List all indexed paper IDs."""
@@ -215,19 +260,56 @@ class VectorStore:
 
     # ── Private ───────────────────────────────────────────────────────────────
 
+    def _collection_exists(self, paper_id: str) -> bool:
+        """Check if a Chroma collection exists for paper_id, regardless of schema version."""
+        try:
+            self.client.get_collection(paper_id)
+            return True
+        except Exception:
+            return False
+
     def _get_or_create_collection(
         self,
         paper_id:  str,
         overwrite: bool,
     ):
         """Get or create a Chroma collection for a paper."""
-        if overwrite and self.paper_exists(paper_id):
+        if overwrite and self._collection_exists(paper_id):
             self.client.delete_collection(paper_id)
 
         return self.client.get_or_create_collection(
             name     = paper_id,
-            metadata = {"hnsw:space": "cosine"},
+            metadata = {"hnsw:space": "cosine", "schema_version": CURRENT_SCHEMA_VERSION},
         )
+
+    def _write_images(
+        self,
+        paper_id:  str,
+        chunk_idx: int,
+        images:    list[dict],
+    ) -> tuple[list[str], list[str]]:
+        """
+        Write a chunk's images to disk under IMAGE_DIR/paper_id/.
+
+        Returns:
+            (paths, media_types) — parallel lists, one entry per image
+        """
+        if not images:
+            return [], []
+
+        paper_dir = IMAGE_DIR / paper_id
+        paper_dir.mkdir(parents=True, exist_ok=True)
+
+        paths       = []
+        media_types = []
+        for i, img in enumerate(images):
+            ext  = img["media_type"].split("/")[-1] or "png"
+            path = paper_dir / f"{chunk_idx}_{i}.{ext}"
+            path.write_bytes(base64.b64decode(img["base64"]))
+            paths.append(str(path))
+            media_types.append(img["media_type"])
+
+        return paths, media_types
 
 
 # ── Voyage embedder ────────────────────────────────────────────────────────────

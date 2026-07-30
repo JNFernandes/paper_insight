@@ -37,6 +37,8 @@ class PaperState(TypedDict):
     # ── Ingestion ─────────────────────────────────────────────────────────────
     chunks_indexed: bool          # True once vector store is populated
     chunk_count:    int           # number of chunks in vector store
+    image_count:    int           # number of figures extracted
+    table_count:    int           # number of tables extracted
 
     # ── Classification ────────────────────────────────────────────────────────
     paper_type:            Optional[str]   # "research" | "survey"

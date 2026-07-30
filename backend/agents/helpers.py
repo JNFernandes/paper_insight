@@ -4,13 +4,82 @@ Imported by: summary_agent, sota_agent, methodology_agent,
              results_agent, replication_agent
 """
 
+import base64
+from pathlib import Path
 
-def format_chunks(chunks: list[dict]) -> str:
-    """Format retrieved chunks into a readable string for LLM prompts."""
-    parts = []
-    for c in chunks:
-        parts.append(f"[Section: {c['section']} | Page {c['page']}]\n{c['text']}")
-    return "\n\n---\n\n".join(parts)
+
+def format_chunks(chunks: list[dict]) -> str | list[dict]:
+    """
+    Format retrieved chunks into content for an LLM prompt.
+
+    Returns a plain string when every chunk is text-only — byte-identical
+    to the pre-multimodal behaviour. Returns a list of Anthropic content
+    blocks (text + table HTML + images) when any chunk carries a table or
+    figure, so the model grounds its answer on the real content instead of
+    the (lossy) retrieval description that chunk was matched on.
+    """
+    if all(c.get("modality", "text") == "text" for c in chunks):
+        parts = []
+        for c in chunks:
+            parts.append(f"[Section: {c['section']} | Page {c['page']}]\n{c['text']}")
+        return "\n\n---\n\n".join(parts)
+
+    blocks: list[dict] = []
+    for i, c in enumerate(chunks):
+        if i > 0:
+            blocks.append({"type": "text", "text": "\n\n---\n\n"})
+
+        blocks.append({
+            "type": "text",
+            "text": f"[Section: {c['section']} | Page {c['page']}]\n{c['text']}",
+        })
+
+        for html in c.get("tables_html", []):
+            blocks.append({"type": "text", "text": f"\n\n[Table]\n{html}"})
+
+        for path, media_type in zip(c.get("image_paths", []), c.get("image_media_types", [])):
+            try:
+                data = base64.b64encode(Path(path).read_bytes()).decode("utf-8")
+            except OSError:
+                continue
+            blocks.append({
+                "type":   "image",
+                "source": {"type": "base64", "media_type": media_type, "data": data},
+            })
+
+    return blocks
+
+
+def build_user_content(
+    prefix:     str,
+    chunks:     list[dict],
+    max_images: int = 6,
+) -> str | list[dict]:
+    """
+    Build the `content` value for a Claude user message from a prefix
+    string and retrieved chunks.
+
+    Returns a plain string (`f"{prefix}\\n\\n{context}"`, matching every
+    agent's original prompt shape) when no chunk carries a table/image.
+    Returns a list of content blocks otherwise — image blocks capped at
+    `max_images` to bound cost/latency on figure-heavy papers, dropping
+    excess images while keeping their sibling text/table blocks.
+    """
+    formatted = format_chunks(chunks)
+
+    if isinstance(formatted, str):
+        return f"{prefix}\n\n{formatted}"
+
+    blocks: list[dict] = [{"type": "text", "text": prefix}]
+    image_count = 0
+    for block in formatted:
+        if block["type"] == "image":
+            if image_count >= max_images:
+                continue
+            image_count += 1
+        blocks.append(block)
+
+    return blocks
 
 
 def extract_section(text: str, header: str) -> str:
